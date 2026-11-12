@@ -6,7 +6,10 @@ mod common;
 fn source_extraction(c: &mut Criterion) {
     let src = common::kafka_src();
     if !src.is_dir() {
-        eprintln!("skipping: {} missing, see docs/benchmarking.md", src.display());
+        eprintln!(
+            "skipping: {} missing, see docs/benchmarking.md",
+            src.display()
+        );
         return;
     }
 

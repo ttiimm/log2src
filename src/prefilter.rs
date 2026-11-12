@@ -3,10 +3,8 @@ use itertools::Itertools;
 
 use crate::{source_hier::SourceFileID, StatementsInFile};
 
-
 /// Identifies a single log statement: the file it is in and its index in that file's log statements
 pub(crate) type StatementID = (SourceFileID, usize);
-
 
 #[derive(Debug)]
 pub(crate) struct AhoPrefilter {
