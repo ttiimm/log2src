@@ -38,12 +38,17 @@ Clone Kafka into `bench-data/kafka-src` and put logs in `bench-data/logs/`. The 
 ## Accuracy evaluation
 
 The accuracy benchmark derives a temporary no-hint log from the committed hint sample
-and removes it when finished. It evaluates `per_file` and `aho` on the same
-messages, without passing their file or line hints to either matcher. By default
-it uses `bench-data/kafka-src/clients/src/main/java`; set `LOG2SRC_BENCH_SRC`
-to another source root if needed. Use the Kafka version that produced the log.
-The runner is `benches/kafka_accuracy.rs`, registered as a non-Criterion bench.
-It also runs as part of `cargo bench`.
+and removes it when finished. It evaluates the Aho-prefiltered matcher without
+passing the file or line hints to it. By default it uses
+`bench-data/kafka-src/clients/src/main/java`; set `LOG2SRC_BENCH_SRC` to another
+source root if needed. Use the Kafka version that produced the log. The runner is
+`benches/kafka_accuracy.rs`, registered as a non-Criterion bench. It also runs as
+part of `cargo bench`.
+
+The comparison with the per-file matching strategy is temporarily disabled:
+extraction now builds the Aho prefilter automatically, so both previously
+reported strategies used it. The `log_matching` benchmark likewise measures the
+default matcher rather than comparing strategies.
 
 To evaluate a prefix of a larger hint log instead:
 
@@ -65,8 +70,6 @@ the hinted line to fall within the extracted string's source range. A logging
 call can start outside that range, so line-range disagreement is not necessarily
 an incorrect match. Logger wrappers may also report their own call site rather
 than the originating log statement. Filename labels do not identify packages.
-The per-line comparison also shows where both strategies, only one, or neither
-agrees with the file and line-range label.
 
 This is an accuracy evaluation, not a timed Criterion benchmark. Its percentages
 are per log line (including repeated messages), and the sample does not cover all

@@ -66,11 +66,14 @@ fn log_matching(c: &mut Criterion) {
             .collect();
         let format = LogFormat::try_from(regex).unwrap();
 
-        let strategies = if variant == "nohint" {
-            vec!["per_file", "aho"]
-        } else {
-            vec!["default"]
-        };
+        // let strategies = if variant == "nohint" {
+        //     vec!["per_file", "aho"]
+        // } else {
+        //     vec!["default"]
+        // };
+        //
+        // Since both use the aho prefilter, disabling strategies.
+        let strategies = vec!["default"];
 
         let baseline = OnceCell::new();
         for strategy in strategies {

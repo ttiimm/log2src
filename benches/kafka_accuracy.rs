@@ -20,11 +20,6 @@ struct Input {
     label: Option<Label>,
 }
 
-struct Evaluation {
-    report: Report,
-    outcomes: Vec<Option<Outcome>>,
-}
-
 #[derive(Default, Debug)]
 struct Report {
     /// Input lines processed, including excluded lines.
@@ -47,14 +42,6 @@ struct Report {
     correct_file: usize,
     /// Correct-file lines whose hinted line falls within the extracted source range.
     correct_line: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outcome {
-    Unmatched,
-    WrongFile,
-    WrongLine,
-    CorrectLine,
 }
 
 fn generate_inputs(
@@ -122,30 +109,25 @@ fn evaluate(
     inputs: &[Input],
     files: &HashMap<String, Vec<PathBuf>>,
     matcher: &LogMatcher,
-) -> Result<Evaluation, Box<dyn Error>> {
+) -> Result<Report, Box<dyn Error>> {
     let format = LogFormat::try_from(common::FORMAT_NOHINT)?;
     let mut report = Report::default();
-    let mut outcomes = Vec::with_capacity(inputs.len());
     for input in inputs {
         report.total += 1;
         let Some(label) = &input.label else {
             report.parse_failures += 1;
-            outcomes.push(None);
             continue;
         };
         if !label.file.ends_with(".java") {
             report.unsupported += 1;
-            outcomes.push(None);
             continue;
         }
         let Some(paths) = files.get(&label.file) else {
             report.absent += 1;
-            outcomes.push(None);
             continue;
         };
         let [expected_path] = paths.as_slice() else {
             report.ambiguous += 1;
-            outcomes.push(None);
             continue;
         };
         report.evaluated += 1;
@@ -153,31 +135,23 @@ fn evaluate(
             .captures(&input.nohint)
             .ok_or("generated no-hint input no longer parses")?;
         let log_ref = LogRefBuilder::new().build_from_captures(captures, &input.nohint);
-        let outcome = match matcher
+        match matcher
             .match_log_statement(&log_ref)
             .and_then(|m| m.src_ref)
         {
-            None => {
-                report.unmatched += 1;
-                Outcome::Unmatched
-            }
+            None => report.unmatched += 1,
             Some(source) if Path::new(&source.source_path) != expected_path => {
                 report.wrong_file += 1;
-                Outcome::WrongFile
             }
             Some(source) => {
                 report.correct_file += 1;
                 if (source.line_no..=source.end_line_no).contains(&label.line) {
                     report.correct_line += 1;
-                    Outcome::CorrectLine
-                } else {
-                    Outcome::WrongLine
                 }
             }
         };
-        outcomes.push(Some(outcome));
     }
-    Ok(Evaluation { report, outcomes })
+    Ok(report)
 }
 
 fn print_report(strategy: &str, report: &Report) {
@@ -205,31 +179,6 @@ fn print_report(strategy: &str, report: &Report) {
             100.0 * report.correct_line as f64 / report.evaluated as f64
         );
     }
-}
-
-fn print_comparison(baseline: &[Option<Outcome>], aho: &[Option<Outcome>]) {
-    let mut both_correct = 0;
-    let mut baseline_only = 0;
-    let mut aho_only = 0;
-    let mut neither = 0;
-    for (baseline, aho) in baseline.iter().zip(aho) {
-        if let (Some(baseline), Some(aho)) = (baseline, aho) {
-            match (
-                *baseline == Outcome::CorrectLine,
-                *aho == Outcome::CorrectLine,
-            ) {
-                (true, true) => both_correct += 1,
-                (true, false) => baseline_only += 1,
-                (false, true) => aho_only += 1,
-                (false, false) => neither += 1,
-            }
-        }
-    }
-    println!("\nPer-line file and line-range agreement");
-    println!("  both agree with label: {both_correct}");
-    println!("  only per_file agrees: {baseline_only}");
-    println!("  only aho agrees: {aho_only}");
-    println!("  neither agrees: {neither}");
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -303,13 +252,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("Source root: {}", root.display());
     println!("Hint log: {}", input_path.display());
-    let baseline_eval = evaluate(&inputs, &files, &matcher)?;
-    print_report("per_file", &baseline_eval.report);
-    matcher.build_aho_prefilters();
-    let aho_eval = evaluate(&inputs, &files, &matcher)?;
-    print_report("aho", &aho_eval.report);
-    print_comparison(&baseline_eval.outcomes, &aho_eval.outcomes);
-    if baseline_eval.report.evaluated == 0 {
+
+    let report = evaluate(&inputs, &files, &matcher)?;
+    print_report("aho", &report);
+    if report.evaluated == 0 {
         return Err("no uniquely labeled Java lines in source root".into());
     }
     Ok(())
