@@ -10,7 +10,7 @@ pub(crate) type StatementID = (SourceFileID, usize);
 pub(crate) struct AhoPrefilter {
     ac: AhoCorasick,
     ids: Vec<StatementID>,
-    always_check: Vec<StatementID>
+    always_check: Vec<StatementID>,
 }
 
 impl AhoPrefilter {
@@ -26,7 +26,7 @@ impl AhoPrefilter {
                 // XXX: might have to widen to include other cases
                 if stmt.literals.is_empty() || stmt.literals.iter().any(|s| s.contains('\\')) {
                     always_check.push(id);
-                    continue
+                    continue;
                 }
 
                 let longest_literal = stmt.literals.iter().max_by_key(|s| s.len());
@@ -39,7 +39,11 @@ impl AhoPrefilter {
 
         let ac = AhoCorasick::new(longest)?;
 
-        Ok(AhoPrefilter { ac, ids, always_check })
+        Ok(AhoPrefilter {
+            ac,
+            ids,
+            always_check,
+        })
     }
 
     pub(crate) fn candidates<'a>(
