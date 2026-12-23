@@ -1547,6 +1547,44 @@ ZeroDivisionError: division by zero
     }
 
     #[test]
+    fn test_matching_with_tab() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let main_path = root.join("main.rs");
+        std::fs::write(&main_path, r#"fn main() { debug!("hello\tworld"); }"#).unwrap();
+        let mut log_matcher = LogMatcher::new();
+        log_matcher.add_root(root).unwrap();
+
+        let errors = log_matcher.discover_sources();
+        assert!(errors.is_empty());
+        let result = log_matcher.extract_log_statements();
+        assert!(result.errors.is_empty());
+        let root_tree = log_matcher
+            .roots
+            .get(&root.canonicalize().unwrap())
+            .expect("has a source root");
+        let prefilter = root_tree.aho_prefilter.as_ref();
+        assert!(prefilter.is_some());
+        let line = "[2026-11-10T11:44:33Z DEBUG main] hello\tworld";
+        let log_ref = LogRefBuilder::new()
+            .with_body(Some("hello\tworld"))
+            .build(line);
+        let mapping = log_matcher
+            .match_log_statement(&log_ref)
+            .expect("expected the log message to match");
+        let source = mapping.src_ref.expect("expected a source reference");
+        assert_eq!(
+            std::path::Path::new(&source.source_path),
+            main_path.canonicalize().unwrap()
+        );
+        assert_eq!(source.line_no, 1);
+        assert!(mapping.variables.is_empty());
+
+        let other = LogRefBuilder::new().build("hello\telsewhere");
+        assert!(log_matcher.match_log_statement(&other).is_none());
+    }
+
+    #[test]
     fn test_matching_when_new_source_added() {
         let temp_dir = tempfile::tempdir().unwrap();
         let root = temp_dir.path();
