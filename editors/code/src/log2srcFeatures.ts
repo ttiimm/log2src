@@ -205,7 +205,15 @@ function _normalizeFsPath(p: string): string {
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-async function showSourceLogs(logFile: string, usage: SourceUsage): Promise<void> {
+
+export type ShowLogsResult = 'no-matches' | 'cancelled' | 'opened';
+
+async function showSourceLogs(logFile: string, usage: SourceUsage): Promise<ShowLogsResult> {
+
+    if (usage.count === 0) {
+        return 'no-matches';
+    }
+
     const selected = await vscode.window.showQuickPick(
         usage.samples.map(sample => ({
             label: `Log line ${sample.lineNumber}`,
@@ -219,7 +227,7 @@ async function showSourceLogs(logFile: string, usage: SourceUsage): Promise<void
         }
     );
     if (!selected) {
-        return;
+        return 'cancelled';
     }
 
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(logFile));
@@ -227,6 +235,7 @@ async function showSourceLogs(logFile: string, usage: SourceUsage): Promise<void
     const position = new vscode.Position(Math.max(0, selected.lineNumber - 1), 0);
     editor.selection = new vscode.Selection(position, position);
     editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+    return 'opened';
 }
 
 async function configureSourceRootsAndFormat(output: OutputSink): Promise<void> {

@@ -2,7 +2,9 @@ import * as assert from 'assert';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { spawnSync } from 'child_process';
-import { resolveRelativeBinaryPath } from '../../log2srcClient';
+import { SourceUsage, resolveRelativeBinaryPath } from '../../log2srcClient';
+import { ShowLogsResult } from '../../log2srcFeatures';
+
 
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
@@ -25,6 +27,25 @@ suite('Extension Test Suite', () => {
 
 		// Verify the extension activated successfully
 		assert.ok(ext?.isActive, 'Extension should be active');
+	});
+
+	test('Show source logs shows nothing when no matches', async function () {
+		const ext = vscode.extensions.getExtension('log2src.log2src');
+		const sourceUsage: SourceUsage = {
+			sourcePath: 'example.rs',
+			lineNumber: 1,
+			column: 1,
+			name: 'main',
+			count: 0,
+			samples: []
+		};
+		await ext?.activate();
+		const result = await vscode.commands.executeCommand<ShowLogsResult>(
+			'log2src.showSourceLogs',
+			'my-log.log',
+			sourceUsage
+		);
+		assert.strictEqual(result, 'no-matches')
 	});
 
 	test('Source CodeLens shows matches without opening the log document', async function () {
