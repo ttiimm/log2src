@@ -81,6 +81,7 @@ struct MessageAccumulator {
     message_count: usize,
     limit: usize,
     summary: bool,
+    saw_input: bool,
     message_start_line: usize,
     source_usage: SourceToUsage,
 }
@@ -124,6 +125,7 @@ impl MessageAccumulator {
             message_count: 0,
             limit,
             summary,
+            saw_input: false,
             message_start_line: 0,
             source_usage,
         }
@@ -213,6 +215,7 @@ impl MessageAccumulator {
     }
 
     fn consume_line(&mut self, line: &str, line_number: usize) {
+        self.saw_input = true;
         match &self.log_format {
             Some(format) => {
                 if format.is_match(line) {
@@ -240,6 +243,11 @@ impl MessageAccumulator {
     fn eof(mut self) -> miette::Result<()> {
         self.flush();
 
+        if self.log_format.is_some() && self.message_count == 0 && (!self.summary || self.saw_input)
+        {
+            return Err(LogError::NoLogMessages.into());
+        }
+
         if self.summary {
             let usages = self.source_usage.values().collect::<Vec<_>>();
             println!(
@@ -248,14 +256,9 @@ impl MessageAccumulator {
                     .to_colored_json_auto(&usages)
                     .unwrap()
             );
-            return Ok(());
         }
 
-        if self.log_format.is_some() && self.message_count == 0 {
-            Err(LogError::NoLogMessages.into())
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 
     fn get_or_insert_usage<'a>(
@@ -410,22 +413,36 @@ fn main() -> miette::Result<()> {
         }
     }
 
-    log_matcher
-        .discover_sources()
-        .into_iter()
-        .for_each(|err| eprintln!("{:?}", Report::new(err)));
-    let result = log_matcher.extract_log_statements();
+    let discovery_errors = log_matcher.discover_sources();
+    let discovery_failed = !discovery_errors.is_empty();
+
+    for error in discovery_errors {
+        eprintln!("{:?}", Report::new(error));
+    }
+
+    if args.summary && discovery_failed {
+        return Err(miette::miette!(
+            "source discovery failed; summary unavailable"
+        ));
+    }
+
+    let extraction_result = log_matcher.extract_log_statements();
+    let extraction_failed = !extraction_result.errors.is_empty();
+
+    for err in extraction_result.errors {
+        eprintln!("{:?}", Report::new(err));
+    }
+    if args.summary && extraction_failed {
+        return Err(miette::miette!(
+            "source extraction failed; summary unavailable"
+        ));
+    }
+
     if log_matcher.is_empty() {
         return Err(LogError::NoLogStatements.into());
     }
 
-    if !result.errors.is_empty() {
-        for err in result.errors {
-            eprintln!("{:?}", Report::new(err));
-        }
-    }
-
-    if result.summary.changes() > 0 {
+    if extraction_result.summary.changes() > 0 {
         if let Ok(cache) = &cache_open_res {
             let res = log_matcher.cache_to(cache);
             if let Err(err) = res {
@@ -446,23 +463,26 @@ fn main() -> miette::Result<()> {
         match line_res {
             Ok(line) => accumulator.consume_line(&line, start + lineno),
             Err(err) => {
-                accumulator.flush();
                 let report: Report = LogError::UnableToReadLine {
-                    line: lineno,
+                    line: start + lineno + 1,
                     source: err.into(),
                 }
                 .into();
+
+                if args.summary {
+                    return Err(report);
+                }
+
+                accumulator.flush();
                 let wrapper = ErrorWrapper {
                     error: SerializableDiagnostic::from(report),
                 };
-                let serialized = get_colored_formatter()
-                    .to_colored_json_auto(&wrapper)
-                    .unwrap();
-                if args.summary {
-                    eprintln!("{}", serialized);
-                } else {
-                    println!("{}", serialized);
-                }
+                println!(
+                    "{}",
+                    get_colored_formatter()
+                        .to_colored_json_auto(&wrapper)
+                        .unwrap()
+                );
             }
         }
     }

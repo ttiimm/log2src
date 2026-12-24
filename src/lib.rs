@@ -495,7 +495,8 @@ impl LogMatcher {
 
     /// Return all statements extracted from all source trees
     pub fn statements(&self) -> impl Iterator<Item = &SourceRef> {
-        self.roots.values()
+        self.roots
+            .values()
             .flat_map(|root| root.files_with_statements.values())
             .flat_map(|file| file.log_statements.iter())
     }
