@@ -3,7 +3,7 @@ use colored_json::{ColoredFormatter, CompactFormatter, Styler};
 use indicatif::{ProgressBar, ProgressStyle};
 use log2src::{
     set_tracker_once, Cache, LogError, LogFormat, LogMapping, LogMatcher, LogRef, LogRefBuilder,
-    ProgressTracker, ProgressUpdate,
+    ProgressTracker, ProgressUpdate, SourceRef,
 };
 use miette::{IntoDiagnostic, MietteHandlerOpts, Report};
 use serde::Serialize;
@@ -71,6 +71,8 @@ fn get_colored_formatter() -> ColoredFormatter<CompactFormatter> {
     ColoredFormatter::with_styler(compact_formatter, Styler::default())
 }
 
+type SourceToUsage = BTreeMap<(String, usize, usize, String), SourceUsage>;
+
 #[must_use]
 struct MessageAccumulator {
     log_matcher: LogMatcher,
@@ -80,7 +82,7 @@ struct MessageAccumulator {
     limit: usize,
     summary: bool,
     message_start_line: usize,
-    source_usage: BTreeMap<(String, usize, usize, String), SourceUsage>,
+    source_usage: SourceToUsage,
 }
 
 #[derive(Serialize)]
@@ -108,6 +110,13 @@ impl MessageAccumulator {
         limit: usize,
         summary: bool,
     ) -> Self {
+        let mut source_usage = BTreeMap::new();
+        if summary {
+            for source_ref in log_matcher.statements() {
+                Self::get_or_insert_usage(&mut source_usage, source_ref);
+            }
+        }
+
         Self {
             log_matcher,
             log_format,
@@ -116,7 +125,7 @@ impl MessageAccumulator {
             limit,
             summary,
             message_start_line: 0,
-            source_usage: BTreeMap::new(),
+            source_usage,
         }
     }
 
@@ -137,22 +146,10 @@ impl MessageAccumulator {
             let log_ref = LogRefBuilder::new().build_from_captures(captures, &self.content);
             let log_mapping = self.get_log_mapping(log_ref);
             if self.summary {
-                if let Some((source_path, source_line, column, name)) =
-                    log_mapping.src_ref.map(|src_ref| {
-                        (
-                            src_ref.source_path.clone(),
-                            src_ref.line_no,
-                            src_ref.column,
-                            src_ref.name.clone(),
-                        )
-                    })
-                {
+                if let Some(source_ref) = log_mapping.src_ref {
                     Self::record_source_usage(
                         &mut self.source_usage,
-                        &source_path,
-                        source_line,
-                        column,
-                        &name,
+                        &source_ref,
                         &self.content,
                         self.message_start_line,
                     );
@@ -186,25 +183,8 @@ impl MessageAccumulator {
         let log_ref = LogRefBuilder::new().with_body(Some(line)).build(line);
         let log_mapping = self.get_log_mapping(log_ref);
         if self.summary {
-            if let Some((source_path, source_line, column, name)) =
-                log_mapping.src_ref.map(|src_ref| {
-                    (
-                        src_ref.source_path.clone(),
-                        src_ref.line_no,
-                        src_ref.column,
-                        src_ref.name.clone(),
-                    )
-                })
-            {
-                Self::record_source_usage(
-                    &mut self.source_usage,
-                    &source_path,
-                    source_line,
-                    column,
-                    &name,
-                    line,
-                    line_number,
-                );
+            if let Some(source_ref) = log_mapping.src_ref {
+                Self::record_source_usage(&mut self.source_usage, &source_ref, line, line_number);
             }
         } else {
             println!(
@@ -217,28 +197,12 @@ impl MessageAccumulator {
     }
 
     fn record_source_usage(
-        source_usage: &mut BTreeMap<(String, usize, usize, String), SourceUsage>,
-        source_path: &str,
-        source_line: usize,
-        column: usize,
-        name: &str,
+        source_usage: &mut SourceToUsage,
+        source_ref: &SourceRef,
         message: &str,
         log_line: usize,
     ) {
-        let key = (
-            source_path.to_string(),
-            source_line,
-            column,
-            name.to_string(),
-        );
-        let usage = source_usage.entry(key).or_insert_with(|| SourceUsage {
-            source_path: source_path.to_string(),
-            line_number: source_line,
-            column,
-            name: name.to_string(),
-            count: 0,
-            samples: Vec::new(),
-        });
+        let usage = Self::get_or_insert_usage(source_usage, source_ref);
         usage.count += 1;
         if usage.samples.len() < 3 {
             usage.samples.push(LogSample {
@@ -292,6 +256,26 @@ impl MessageAccumulator {
         } else {
             Ok(())
         }
+    }
+
+    fn get_or_insert_usage<'a>(
+        source_usage: &'a mut SourceToUsage,
+        source_ref: &SourceRef,
+    ) -> &'a mut SourceUsage {
+        let key = (
+            source_ref.source_path.clone(),
+            source_ref.line_no,
+            source_ref.column,
+            source_ref.name.clone(),
+        );
+        source_usage.entry(key).or_insert_with(|| SourceUsage {
+            source_path: source_ref.source_path.clone(),
+            line_number: source_ref.line_no,
+            column: source_ref.column,
+            name: source_ref.name.clone(),
+            count: 0,
+            samples: Vec::new(),
+        })
     }
 }
 
@@ -488,19 +472,43 @@ fn main() -> miette::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::MessageAccumulator;
+    use super::*;
     use std::collections::BTreeMap;
 
     #[test]
+    fn message_accumulator_is_seeded_with_zeros() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let main_path = root.join("main.rs");
+        std::fs::write(&main_path, r#"fn main() { debug!("hello"); }"#).unwrap();
+        let mut log_matcher = LogMatcher::new();
+        log_matcher.add_root(root).unwrap();
+        assert!(log_matcher.discover_sources().is_empty());
+        assert!(log_matcher.extract_log_statements().errors.is_empty());
+        let ma = MessageAccumulator::new(log_matcher, None, 3, true);
+        assert_eq!(ma.source_usage.len(), 1);
+        let source_usage = ma.source_usage.values().next().unwrap();
+        assert_eq!(source_usage.count, 0);
+        assert_eq!(source_usage.samples.len(), 0);
+    }
+
+    #[test]
     fn source_usage_counts_matches_and_keeps_only_three_samples() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let main_path = root.join("main.rs");
+        std::fs::write(&main_path, r#"fn main() { debug!("hello"); }"#).unwrap();
+        let mut log_matcher = LogMatcher::new();
+        log_matcher.add_root(root).unwrap();
+        assert!(log_matcher.discover_sources().is_empty());
+        assert!(log_matcher.extract_log_statements().errors.is_empty());
         let mut source_usage = BTreeMap::new();
         for line_number in 0..5 {
+            let source_ref = log_matcher.statements().next().unwrap().clone();
+
             MessageAccumulator::record_source_usage(
                 &mut source_usage,
-                "src/main.rs",
-                12,
-                4,
-                "log::info",
+                &source_ref,
                 &format!("request {line_number}"),
                 line_number,
             );
